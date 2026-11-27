@@ -1,0 +1,351 @@
+
+<!DOCTYPE html>
+<html lang="id">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>ASV Ship Dashboard</title>
+
+    <style>
+        body {
+            font-family: Arial, sans-serif;
+            max-width: 750px;
+            margin: 30px auto;
+            padding: 20px;
+            background: #17212b;
+            color: white;
+        }
+
+        h2 {
+            text-align: center;
+            color: #00e5ff;
+        }
+
+        h3 {
+            color: #00e5ff;
+            margin-top: 25px;
+        }
+
+        .panel {
+            background: #243447;
+            padding: 20px;
+            border-radius: 10px;
+        }
+
+        input {
+            padding: 8px;
+            border-radius: 5px;
+            border: none;
+        }
+
+        button {
+            padding: 8px 14px;
+            border: none;
+            border-radius: 5px;
+            cursor: pointer;
+            background: #2196f3;
+            color: white;
+        }
+
+        #status {
+            font-size: 17px;
+            font-weight: bold;
+            color: #ffca28;
+            margin: 20px 0;
+        }
+
+        table {
+            width: 100%;
+            border-collapse: collapse;
+        }
+
+        td {
+            padding: 10px 8px;
+            border-bottom: 1px solid #40536a;
+        }
+
+        td:first-child {
+            text-align: left;
+            color: #d0d8e2;
+            width: 50%;
+        }
+
+        td:last-child {
+            color: #00e5ff;
+            font-weight: bold;
+        }
+
+        .red {
+            color: #ff5252 !important;
+        }
+
+        .green {
+            color: #00e676 !important;
+        }
+
+        .blue {
+            color: #40a9ff !important;
+        }
+
+        #darurat {
+            background: red;
+            color: white;
+            padding: 12px;
+            margin-top: 20px;
+            width: 100%;
+            font-weight: bold;
+        }
+
+        #hasil {
+            color: #00e676;
+        }
+
+        .catatan {
+            color: #aebdce;
+            font-size: 12px;
+            margin-top: 15px;
+        }
+    </style>
+</head>
+
+<body>
+
+    <h2>ASV SHIP DASHBOARD</h2>
+
+    <div class="panel">
+
+        <p>
+            Alamat server:
+            <input id="alamat" value="127.0.0.1" size="16">
+            <button id="sambung">Sambungkan</button>
+        </p>
+
+        <p id="status">BELUM TERSAMBUNG</p>
+
+        <h3>TELEMETRI KAPAL</h3>
+        <table id="tabelKapal"></table>
+
+        <h3>BUOY DETECTION SYSTEM</h3>
+        <table id="tabelBuoy"></table>
+
+        <hr>
+
+        <h3>PEMBACAAN PARAMETER</h3>
+
+        <p>
+            Baca parameter:
+            <input id="nama" placeholder="Contoh: SYSID_THISMAV">
+            <button id="baca">Baca</button>
+        </p>
+
+        <p id="hasil"></p>
+
+        <button id="darurat">DISARM (DARURAT - SIMULASI)</button>
+
+        <p class="catatan">
+            Sistem berjalan dalam SIMULATION MODE.
+            Tidak terhubung ke Pixhawk dan tidak mengendalikan motor fisik.
+        </p>
+
+    </div>
+
+    <script>
+        const PORT_WS = 8765;
+
+        const BARIS_KAPAL = [
+            ["terhubung", "Koneksi Pixhawk", ""],
+            ["armed", "Status motor", ""],
+            ["mode", "Mode", ""],
+            ["arah", "Arah kapal", "derajat"],
+            ["kecepatan", "Kecepatan", "m/s"],
+            ["baterai_volt", "Tegangan baterai", "V"],
+            ["baterai_persen", "Sisa baterai", "%"],
+            ["gps_fix", "GPS fix", ""],
+            ["satelit", "Jumlah satelit", ""],
+            ["lat", "Lintang", ""],
+            ["lon", "Bujur", ""],
+            ["motor1", "Motor 1 (kanan)", "PWM"],
+            ["motor2", "Motor 2 (kiri)", "PWM"],
+            ["pesan", "Pesan sistem", ""]
+        ];
+
+        const BARIS_BUOY = [
+            ["buoy_merah", "Red Buoy", ""],
+            ["confidence_merah", "Confidence Red", "%"],
+            ["buoy_hijau", "Green Buoy", ""],
+            ["confidence_hijau", "Confidence Green", "%"],
+            ["perintah_gas", "Thruster Command", ""],
+            ["status_deteksi", "Status Deteksi", ""]
+        ];
+
+        const status = document.getElementById("status");
+        const hasil = document.getElementById("hasil");
+
+        const selKapal = {};
+        const selBuoy = {};
+
+        // Membuat tabel telemetri kapal
+        for (const [kunci, nama] of BARIS_KAPAL) {
+            const baris = document.getElementById("tabelKapal").insertRow();
+            baris.insertCell().textContent = nama;
+            selKapal[kunci] = baris.insertCell();
+            selKapal[kunci].textContent = "-";
+        }
+
+        // Membuat tabel deteksi buoy
+        for (const [kunci, nama] of BARIS_BUOY) {
+            const baris = document.getElementById("tabelBuoy").insertRow();
+            baris.insertCell().textContent = nama;
+            selBuoy[kunci] = baris.insertCell();
+            selBuoy[kunci].textContent = "-";
+        }
+
+        let ws = null;
+        let namaDiminta = null;
+
+        function tulis(kunci, nilai, satuan) {
+            if (nilai === null || nilai === undefined || nilai === "") {
+                return "-";
+            }
+
+            if (kunci === "terhubung") {
+                return nilai ? "TERHUBUNG" : "TIDAK TERHUBUNG (SIMULASI)";
+            }
+
+            if (kunci === "armed") {
+                return nilai ? "ARM" : "DISARM";
+            }
+
+            if (kunci === "buoy_merah" || kunci === "buoy_hijau") {
+                return nilai ? "TERDETEKSI" : "TIDAK TERDETEKSI";
+            }
+
+            if (kunci === "confidence_merah" ||
+                kunci === "confidence_hijau") {
+                return (Number(nilai) * 100).toFixed(1) + "%";
+            }
+
+            if (kunci === "perintah_gas") {
+                return Number(nilai).toFixed(2);
+            }
+
+            if (kunci === "lat" || kunci === "lon") {
+                return Number(nilai).toFixed(6);
+            }
+
+            return (nilai + " " + satuan).trim();
+        }
+
+        function kirim(perintah) {
+            if (ws && ws.readyState === WebSocket.OPEN) {
+                ws.send(JSON.stringify(perintah));
+            } else {
+                hasil.textContent = "Server belum tersambung.";
+            }
+        }
+
+        // Menghubungkan dashboard ke WebSocket
+        function sambung() {
+            if (ws) {
+                ws.close();
+            }
+
+            const alamat = document.getElementById("alamat").value.trim();
+
+            ws = new WebSocket(
+                "ws://" + alamat + ":" + PORT_WS
+            );
+
+            status.textContent = "MENYAMBUNG ...";
+            status.style.color = "#ffca28";
+
+            ws.onopen = () => {
+                status.textContent = "WEBSOCKET TERHUBUNG";
+                status.style.color = "#00e676";
+            };
+
+            ws.onclose = () => {
+                status.textContent = "TERPUTUS DARI SERVER";
+                status.style.color = "red";
+            };
+
+            ws.onerror = () => {
+                status.textContent = "KONEKSI ERROR";
+                status.style.color = "red";
+            };
+
+            ws.onmessage = (kejadian) => {
+                const data = JSON.parse(kejadian.data);
+
+                status.textContent = "SERVER TERHUBUNG | MODE SIMULASI";
+                status.style.color = "#00e676";
+
+                // Memperbarui tabel kapal
+                for (const [kunci, nama, satuan] of BARIS_KAPAL) {
+                    selKapal[kunci].textContent =
+                        tulis(kunci, data[kunci], satuan);
+                }
+
+                // Memperbarui tabel buoy
+                for (const [kunci, nama, satuan] of BARIS_BUOY) {
+                    selBuoy[kunci].textContent =
+                        tulis(kunci, data[kunci], satuan);
+                }
+
+                // Warna indikator buoy
+                selBuoy.buoy_merah.className =
+                    data.buoy_merah ? "red" : "";
+
+                selBuoy.buoy_hijau.className =
+                    data.buoy_hijau ? "green" : "";
+
+                selBuoy.perintah_gas.className = "blue";
+
+                // Hasil pembacaan parameter
+                if (
+                    namaDiminta !== null &&
+                    data.parameter &&
+                    namaDiminta in data.parameter
+                ) {
+                    hasil.textContent =
+                        namaDiminta + " = " +
+                        data.parameter[namaDiminta];
+
+                    namaDiminta = null;
+                }
+            };
+        }
+
+        document.getElementById("sambung").onclick = sambung;
+
+        // Membaca parameter simulasi
+        document.getElementById("baca").onclick = () => {
+            namaDiminta = document.getElementById("nama")
+                .value.trim().toUpperCase();
+
+            if (namaDiminta === "") {
+                namaDiminta = null;
+                hasil.textContent = "Masukkan nama parameter.";
+                return;
+            }
+
+            hasil.textContent =
+                namaDiminta + ": menunggu jawaban ...";
+
+            kirim({
+                aksi: "baca_parameter",
+                nama: namaDiminta
+            });
+        };
+
+        // DISARM simulasi
+        document.getElementById("darurat").onclick = () => {
+            kirim({
+                aksi: "disarm"
+            });
+        };
+
+    </script>
+
+</body>
+</html>
